@@ -91,7 +91,7 @@ public class MainActivity extends Activity implements VolumeFixService.StatusLis
         titleCol.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("No-root adaptive loudness boost for Realme C35");
+        subtitle.setText("Global volume boost for all apps (TikTok, YouTube & more)");
         subtitle.setTextColor(COLOR_MUTED);
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         subtitle.setPadding(0, dp(2), 0, 0);
@@ -224,7 +224,7 @@ public class MainActivity extends Activity implements VolumeFixService.StatusLis
         controlCard.addView(hint);
 
         adaptiveSwitch = new Switch(this);
-        adaptiveSwitch.setText("Adaptive curve (taper boost at 90-100%)");
+        adaptiveSwitch.setText("Adaptive curve (taper at 90-100%; off = boost all volumes)");
         adaptiveSwitch.setTextColor(COLOR_TEXT);
         adaptiveSwitch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         adaptiveSwitch.setChecked(Prefs.isAdaptiveMode(this));

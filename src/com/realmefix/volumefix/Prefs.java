@@ -41,7 +41,7 @@ public final class Prefs {
     }
 
     public static boolean isAdaptiveMode(Context context) {
-        return get(context).getBoolean(KEY_ADAPTIVE, true);
+        return get(context).getBoolean(KEY_ADAPTIVE, false);
     }
 
     public static void setAdaptiveMode(Context context, boolean adaptive) {

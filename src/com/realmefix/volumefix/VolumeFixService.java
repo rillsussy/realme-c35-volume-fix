@@ -11,6 +11,9 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.database.ContentObserver;
 import android.media.AudioManager;
+import android.media.AudioPlaybackConfiguration;
+import android.media.audiofx.AudioEffect;
+import android.media.audiofx.DynamicsProcessing;
 import android.media.audiofx.LoudnessEnhancer;
 import android.net.Uri;
 import android.os.Handler;
@@ -18,6 +21,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.provider.Settings;
 
+import java.util.List;
 import java.util.Locale;
 
 public class VolumeFixService extends Service {
@@ -38,8 +42,11 @@ public class VolumeFixService extends Service {
     private static volatile StatusListener statusListener;
 
     private AudioManager audioManager;
+    private DynamicsProcessing dynamicsProcessing;
     private LoudnessEnhancer loudnessEnhancer;
     private BroadcastReceiver volumeReceiver;
+    private BroadcastReceiver sessionReceiver;
+    private AudioManager.AudioPlaybackCallback playbackCallback;
     private ContentObserver settingsObserver;
     private NotificationManager notificationManager;
     private Handler mainHandler;
@@ -128,6 +135,43 @@ public class VolumeFixService extends Service {
     private void initEnhancer() {
         shutdownEnhancer();
         try {
+            DynamicsProcessing.Config config = new DynamicsProcessing.Config.Builder(
+                    DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                    2,
+                    false, 0,
+                    false, 0,
+                    false, 0,
+                    true
+            )
+                    .setPreferredFrameDuration(10.0f)
+                    .setInputGainAllChannelsTo(0.0f)
+                    .setLimiterAllChannelsTo(new DynamicsProcessing.Limiter(
+                            true,
+                            true,
+                            0,
+                            1.0f,
+                            60.0f,
+                            10.0f,
+                            -1.0f,
+                            0.0f
+                    ))
+                    .build();
+            dynamicsProcessing = new DynamicsProcessing(0, 0, config);
+            dynamicsProcessing.setEnabled(true);
+            lastStatus = "Global DSP + Limiter active on session 0";
+            return;
+        } catch (Throwable t) {
+            if (dynamicsProcessing != null) {
+                try {
+                    dynamicsProcessing.release();
+                } catch (Throwable ignored) {
+                }
+                dynamicsProcessing = null;
+            }
+            lastStatus = "DSP unavailable, trying LoudnessEnhancer: " + safeMsg(t);
+        }
+
+        try {
             loudnessEnhancer = new LoudnessEnhancer(0);
             loudnessEnhancer.setEnabled(true);
             lastStatus = "LoudnessEnhancer active on global session 0";
@@ -138,6 +182,18 @@ public class VolumeFixService extends Service {
     }
 
     private void shutdownEnhancer() {
+        if (dynamicsProcessing != null) {
+            try {
+                dynamicsProcessing.setInputGainAllChannelsTo(0.0f);
+                dynamicsProcessing.setEnabled(false);
+            } catch (Throwable ignored) {
+            }
+            try {
+                dynamicsProcessing.release();
+            } catch (Throwable ignored) {
+            }
+            dynamicsProcessing = null;
+        }
         if (loudnessEnhancer != null) {
             try {
                 loudnessEnhancer.setTargetGain(0);
@@ -169,12 +225,35 @@ public class VolumeFixService extends Service {
         int boostDb = Prefs.getBoostDb(this);
         boolean adaptive = Prefs.isAdaptiveMode(this);
         int gainMb = computeGainMb(currentVolume, maxVolume, boostDb, adaptive);
+        float gainDb = gainMb / 100.0f;
 
-        if (loudnessEnhancer == null && forceReinit && isRunning) {
+        if (dynamicsProcessing == null && loudnessEnhancer == null && forceReinit && isRunning) {
             initEnhancer();
         }
 
-        if (loudnessEnhancer != null) {
+        if (dynamicsProcessing != null) {
+            try {
+                dynamicsProcessing.setInputGainAllChannelsTo(gainDb);
+                if (!dynamicsProcessing.getEnabled()) {
+                    dynamicsProcessing.setEnabled(true);
+                }
+                appliedGainMb = gainMb;
+                lastStatus = String.format(
+                        Locale.US,
+                        "Global DSP + Limiter (%s): %s at vol %d/%d",
+                        adaptive ? "adaptive" : "all vols",
+                        formatDb(gainMb),
+                        currentVolume,
+                        maxVolume
+                );
+            } catch (Throwable t) {
+                appliedGainMb = 0;
+                lastStatus = "DSP apply failed: " + safeMsg(t);
+                if (forceReinit) {
+                    shutdownEnhancer();
+                }
+            }
+        } else if (loudnessEnhancer != null) {
             try {
                 loudnessEnhancer.setTargetGain(gainMb);
                 if (!loudnessEnhancer.getEnabled()) {
@@ -183,8 +262,8 @@ public class VolumeFixService extends Service {
                 appliedGainMb = gainMb;
                 lastStatus = String.format(
                         Locale.US,
-                        "Active (%s): %s at vol %d/%d",
-                        adaptive ? "adaptive" : "fixed",
+                        "LoudnessEnhancer (%s): %s at vol %d/%d",
+                        adaptive ? "adaptive" : "all vols",
                         formatDb(gainMb),
                         currentVolume,
                         maxVolume
@@ -232,6 +311,29 @@ public class VolumeFixService extends Service {
                 true,
                 settingsObserver
         );
+
+        sessionReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent != null && AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION.equals(intent.getAction())) {
+                    applyVolumeGain(true);
+                }
+            }
+        };
+        IntentFilter sessionFilter = new IntentFilter(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION);
+        registerReceiver(sessionReceiver, sessionFilter);
+
+        if (audioManager != null) {
+            playbackCallback = new AudioManager.AudioPlaybackCallback() {
+                @Override
+                public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
+                    if (isRunning) {
+                        applyVolumeGain(true);
+                    }
+                }
+            };
+            audioManager.registerAudioPlaybackCallback(playbackCallback, mainHandler);
+        }
         receiversRegistered = true;
     }
 
@@ -246,12 +348,26 @@ public class VolumeFixService extends Service {
         } catch (Throwable ignored) {
         }
         try {
+            if (sessionReceiver != null) {
+                unregisterReceiver(sessionReceiver);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (playbackCallback != null && audioManager != null) {
+                audioManager.unregisterAudioPlaybackCallback(playbackCallback);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
             if (settingsObserver != null) {
                 getContentResolver().unregisterContentObserver(settingsObserver);
             }
         } catch (Throwable ignored) {
         }
         volumeReceiver = null;
+        sessionReceiver = null;
+        playbackCallback = null;
         settingsObserver = null;
         receiversRegistered = false;
     }

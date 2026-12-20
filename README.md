@@ -6,10 +6,12 @@ A lightweight, **no-root Android app** designed to fix the steep low-volume curv
 
 The Realme C35 drops speaker output steeply below max volume (roughly ~6 dB per step near the top), while apps like YouTube and TikTok sound normal because they compress/normalize their audio internally.
 
-**Realme Volume Fix** runs a foreground service that attaches Android's built-in **`LoudnessEnhancer`** to global audio session `0` and boosts media output across other apps:
+**Realme Volume Fix (v1.1)** runs a foreground service that attaches Android's built-in **`DynamicsProcessing` (InputGain + Limiter)** to global audio session `0` (with automatic fallback to **`LoudnessEnhancer(0)`**), so **all apps** — including **TikTok, YouTube, browsers, games, and music players** — consistently receive the boost:
 
+- **Global DSP + Limiter Engine (v1.1)**: Applies clean input gain across all apps on global session `0` with a `-1.0 dB` limiter to reduce harsh clipping.
+- **Auto Re-engage**: Listens to `AudioManager.AudioPlaybackCallback` and `ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION` so the boost re-applies whenever TikTok, YouTube, or any other player starts/resumes audio after standby.
 - **Boost Strength (`0–20 dB`)**: Adjustable gain slider (default `14 dB`, recommended `12–16 dB`).
-- **Adaptive Curve**: Keeps full boost at low/mid volume (`<= 65%`), then smoothly tapers down to `0 dB` between `65%` and `95%` so maximum volume doesn't clip or distort.
+- **Adaptive Curve (Optional)**: Off by default so all apps get boosted at every volume level; turn it on to smoothly taper boost from `65%` to `95%` volume.
 - **Start on Boot**: Optionally restarts automatically after reboot via `BootReceiver`.
 - **No external dependencies**: Built purely with Android framework APIs using `aapt2`, `javac`, `d8`, `zipalign`, and `apksigner`.
 
